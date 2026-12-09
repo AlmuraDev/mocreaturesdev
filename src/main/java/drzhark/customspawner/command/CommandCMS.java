@@ -20,22 +20,29 @@ import net.minecraft.command.ICommandSender;
 import net.minecraft.command.NumberInvalidException;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EnumCreatureType;
+import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.passive.EntityVillager;
+import net.minecraft.entity.passive.EntityTameable;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.text.TextComponentTranslation;
 import net.minecraft.util.text.TextFormatting;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import net.minecraftforge.common.DimensionManager;
 import net.minecraftforge.fml.common.registry.EntityEntry;
+import net.minecraftforge.fml.common.registry.EntityRegistry;
+import net.minecraftforge.fml.common.registry.ForgeRegistries;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public class CommandCMS extends CommandBase {
@@ -52,6 +59,7 @@ public class CommandCMS extends CommandBase {
         commands.add("/cms chunkspawning <boolean>");
         commands.add("/cms countentities");
         commands.add("/cms countentities chunk");
+        commands.add("/cms countentities all");
         commands.add("/cms debug <boolean>");
         commands.add("/cms despawnlightlevel <boolean>");
         commands.add("/cms despawntickrate <int>");
@@ -227,58 +235,31 @@ public class CommandCMS extends CommandBase {
             World world = sender.getEntityWorld();
             Map<String, Integer> countMap = new HashMap<String, Integer>();
             BlockPos pos = sender.getPosition();
+            final boolean chunkOnly = par2.equalsIgnoreCase("chunk");
+            final boolean withPlayers = par2.equalsIgnoreCase("all");
+            final int chunkX = pos.getX() >> 4;
+            final int chunkZ = pos.getZ() >> 4;
 
-            if (par2.equalsIgnoreCase("chunk")) {
-                for (EntityData entityData : CMSUtils.getEnvironment(world).classToEntityMapping.values()) {
-                    int count = 0;
-                    for (int j = 0; j < world.loadedEntityList.size(); j++) {
-                        Entity entity = (Entity) world.loadedEntityList.get(j);
-                        if (entity.getClass() == entityData.getEntityClass() && pos.equals(entity.getPosition())) {
-                            count++;
-                        }
-                    }
-                    if (count != 0) {
-                        countMap.put(TextFormatting.LIGHT_PURPLE + entityData.getEntityMod().getModTag() + TextFormatting.WHITE + "|"
-                                + TextFormatting.GREEN + entityData.getEntityName(), count);
-                    }
+            // Count what is loaded in this world. Almura doesn't let CustomSpawner build its own creature lists, so counting those
+            // would always find nothing.
+            for (Entity entity : new ArrayList<Entity>(world.loadedEntityList)) {
+                if (!withPlayers && entity instanceof EntityPlayer) {
+                    continue;
                 }
-                title =
-                        "Showing total entities in chunk " + TextFormatting.AQUA + pos.getX() + TextFormatting.WHITE + ", "
-                                + TextFormatting.AQUA + pos.getZ() + TextFormatting.WHITE + " ";
-            } else if (par2.equalsIgnoreCase("all")) {
-                for (EntityEntry entry : net.minecraftforge.registries.GameData.getEntityRegistry().getValues()) {
-                    Class<?> clazz = entry.getEntityClass();
-                    int count = 0;
-                    for (int i = 0; i < world.loadedEntityList.size(); i++) {
-                        Entity entity = (Entity) world.loadedEntityList.get(i);
-                        if (entity instanceof EntityPlayer || !entity.getClass().isAssignableFrom(clazz)) {
-                            continue;
-                        }
-                        count++;
-                        totalCount++;
-                    }
-                    if (count != 0) {
-                        countMap.put(TextFormatting.GREEN + clazz.getName(), count);
-                    }
+                if (chunkOnly && ((MathHelper.floor(entity.posX) >> 4) != chunkX || (MathHelper.floor(entity.posZ) >> 4) != chunkZ)) {
+                    continue;
                 }
-                title = "Showing total entities in dimension " + world.provider.getDimensionType().getId();
+                final String label = entityLabel(entity);
+                final Integer count = countMap.get(label);
+                countMap.put(label, count == null ? 1 : count + 1);
+                totalCount++;
+            }
+
+            if (chunkOnly) {
+                title = "Showing total entities in chunk " + TextFormatting.AQUA + chunkX + TextFormatting.WHITE + ", "
+                        + TextFormatting.AQUA + chunkZ + TextFormatting.WHITE + " ";
             } else {
-                for (EntityData entityData : CMSUtils.getEnvironment(world).classToEntityMapping.values()) {
-                    int count = 0;
-                    for (int i = 0; i < world.loadedEntityList.size(); i++) {
-                        Entity entity = (Entity) world.loadedEntityList.get(i);
-                        if (entity instanceof EntityPlayer || (entity.getClass() != entityData.getEntityClass())) {
-                            continue;
-                        }
-                        count++;
-                        totalCount++;
-                    }
-                    if (count != 0) {
-                        countMap.put(TextFormatting.LIGHT_PURPLE + entityData.getEntityMod().getModTag() + TextFormatting.WHITE + "|"
-                                + TextFormatting.GREEN + entityData.getEntityName(), count);
-                    }
-                }
-                title = "Showing total entities in dimension " + world.provider.getDimensionType().getId();
+                title = "Showing total entities in dimension " + world.provider.getDimension();
             }
 
             Map<String, Integer> sortedMap = CMSUtils.sortByComparator(countMap, false); // sort desc
@@ -289,115 +270,85 @@ public class CommandCMS extends CommandBase {
                     //par1ICommandSender.sendMessage(new TextComponentTranslation(TextFormatting.WHITE + " " + TextFormatting.AQUA + entityEntry.getKey() + " " + entityEntry.getValue() + TextFormatting.WHITE + "."));
                 }
                 sendPageHelp(sender, (byte) 10, countList, args, title);
-                if (!par2.equalsIgnoreCase("chunk")) {
-                    sender.sendMessage(new TextComponentTranslation(TextFormatting.WHITE + "Total entities "
-                            + TextFormatting.AQUA + totalCount));
-                }
+                sender.sendMessage(new TextComponentTranslation(TextFormatting.WHITE + "Total entities "
+                        + TextFormatting.AQUA + totalCount));
             } else if (par2.equalsIgnoreCase("chunk")) {
                 sender.sendMessage(new TextComponentTranslation(TextFormatting.WHITE + "No entities found in chunk "
-                        + TextFormatting.AQUA + pos.getX() + TextFormatting.WHITE + ", " + TextFormatting.AQUA + pos.getZ()
+                        + TextFormatting.AQUA + chunkX + TextFormatting.WHITE + ", " + TextFormatting.AQUA + chunkZ
                         + TextFormatting.WHITE + "."));
             } else {
                 sender.sendMessage(new TextComponentTranslation(TextFormatting.WHITE + "No entities found in world "
-                        + world.getWorldInfo().getWorldName() + " in dimension " + world.provider.getDimensionType().getId() + "."));
+                        + world.getWorldInfo().getWorldName() + " in dimension " + world.provider.getDimension() + "."));
             }
             return;
         } else if (par1.equalsIgnoreCase("killall")) {
-            if ((!environment.entityMap.containsKey(par2) && args.length == 2 && !par2.equalsIgnoreCase("force"))
-                    || args.length == 1) {
-                String list = "";
-                List<String> entityTypes = new ArrayList<String>();
-                sender.sendMessage(new TextComponentTranslation("Must specify a valid entity type to kill. Current types are : "));
-                for (Map.Entry<String, EntityData> entityEntry : environment.entityMap.entrySet()) {
-                    EntityData entityData = entityEntry.getValue();
-                    entityTypes.add(TextFormatting.LIGHT_PURPLE + entityData.getEntityMod().getModTag() + TextFormatting.WHITE + "|"
-                            + TextFormatting.GREEN + entityData.getEntityName());
+            // Types are looked up by registry name ("mocreatures|wyvern", as countentities shows them). Almura doesn't let CustomSpawner
+            // build its own creature lists, so looking them up there never finds anything.
+            final World killWorld = sender.getEntityWorld();
+            final EntityEntry killEntry = args.length >= 2 ? findEntityEntry(par2) : null;
+            if (args.length == 1 || (args.length == 2 && killEntry == null && !par2.equalsIgnoreCase("force"))) {
+                final List<String> entityTypes = new ArrayList<String>();
+                for (Entity entity : new ArrayList<Entity>(killWorld.loadedEntityList)) {
+                    final String type = plainLabel(entity);
+                    if (!(entity instanceof EntityPlayer) && type != null && !entityTypes.contains(type)) {
+                        entityTypes.add(type);
+                    }
                 }
                 Collections.sort(entityTypes);
-                for (int i = 0; i < entityTypes.size(); i++) {
-                    if (i == entityTypes.size() - 1) {
-                        list += entityTypes.get(i) + ".";
-                    } else {
-                        list += entityTypes.get(i) + ", ";
-                    }
-                }
-                sender.sendMessage(new TextComponentTranslation(list));
+                sender.sendMessage(new TextComponentTranslation("Must specify a valid entity type to kill. Types in this world are: "));
+                sender.sendMessage(new TextComponentTranslation(TextFormatting.GREEN + String.join(TextFormatting.WHITE + ", "
+                        + TextFormatting.GREEN, entityTypes) + TextFormatting.WHITE + "."));
                 return;
-            } else if (par2.contains("|")) // tagged entity
-            {
-                // get entity type
-                EntityData entityData = environment.entityMap.get(par2);
+            } else if (killEntry != null) {
+                // only in the sender's world; tamed, named and villager creatures are spared
                 int count = 0;
-                for (int dimension : DimensionManager.getIDs()) {
-                    WorldServer world = DimensionManager.getWorld(dimension);
-                    for (int i = 0; i < world.loadedEntityList.size(); i++) {
-                        Entity entity = (Entity) world.loadedEntityList.get(i);
-                        if (entityData.getEntityClass().isInstance(entity)) {
-                            // villagers
-                            if ((entity instanceof EntityVillager)) //|| (CustomSpawner.killallUseLightLevel && !CustomSpawner.isValidLightLevel(entity, world, CustomSpawner.lightLevel, CustomSpawner.checkAmbientLightLevel)))
-                            {
-                                continue;
-                            } else if (!CMSUtils.isTamed(entity)) // not tamed
-                            {
-                                entity.isDead = true;
-                                entity.world.setEntityState(entity, (byte) 3); // inform the client that the entity is dead
-                                count++;
-                            }
-                        }
+                for (Entity entity : new ArrayList<Entity>(killWorld.loadedEntityList)) {
+                    if (entity.getClass() != killEntry.getEntityClass() || entity instanceof EntityPlayer || entity instanceof EntityVillager
+                            || entity.hasCustomName() || CMSUtils.isTamed(entity)) {
+                        continue;
                     }
+                    kill(entity);
+                    count++;
                 }
-                sender.sendMessage(new TextComponentTranslation(TextFormatting.RED + "Killed " + TextFormatting.AQUA + count
-                        + " " + TextFormatting.LIGHT_PURPLE + entityData.getEntityMod().getModTag() + TextFormatting.WHITE + "|"
-                        + TextFormatting.GREEN + entityData.getEntityName() + TextFormatting.WHITE + "."));
+                sender.sendMessage(new TextComponentTranslation(TextFormatting.RED + "Killed " + TextFormatting.AQUA + count + " "
+                        + TextFormatting.GREEN + plainName(killEntry) + TextFormatting.WHITE + " in world " + TextFormatting.LIGHT_PURPLE
+                        + killWorld.getWorldInfo().getWorldName() + TextFormatting.WHITE + "."));
                 return;
-            } else if (par2.equalsIgnoreCase("force")) // kill everything
+            } else if (par2.equalsIgnoreCase("force")) // kill everything in this world but players
             {
                 int count = 0;
-                World world = sender.getEntityWorld();
-                for (int i = 0; i < world.loadedEntityList.size(); i++) {
-                    Entity entity = (Entity) world.loadedEntityList.get(i);
+                for (Entity entity : new ArrayList<Entity>(killWorld.loadedEntityList)) {
                     if (entity instanceof EntityPlayer) {
                         continue;
                     }
-                    entity.isDead = true;
-                    entity.world.setEntityState(entity, (byte) 3); // inform the client that the entity is dead
+                    kill(entity);
                     count++;
                 }
                 sender.sendMessage(new TextComponentTranslation(TextFormatting.RED + "Killed " + TextFormatting.AQUA + count
-                        + " entities in world " + TextFormatting.LIGHT_PURPLE + world.getWorldInfo().getWorldName() + TextFormatting.WHITE
+                        + " entities in world " + TextFormatting.LIGHT_PURPLE + killWorld.getWorldInfo().getWorldName() + TextFormatting.WHITE
                         + "."));
                 return;
-            } else if (par2.equalsIgnoreCase("tamed")) // kill all tamed creatures of owner specified
+            } else if (par2.equalsIgnoreCase("tamed")) // kill the tamed creatures of the owner named, in every loaded world
             {
-                if (args.length > 2) {
-                    String playername = args[2];
-                    int count = 0;
-                    for (int dimension : DimensionManager.getIDs()) {
-                        WorldServer world = DimensionManager.getWorld(dimension);
-                        for (int i = 0; i < world.loadedEntityList.size(); i++) {
-                            Entity entity = (Entity) world.loadedEntityList.get(i);
-                            // check if one of ours
-                            if (entity.isCreatureType(EnumCreatureType.CREATURE, false)) {
-                                NBTTagCompound nbt = new NBTTagCompound();
-                                entity.writeToNBT(nbt);
-                                if (nbt != null) {
-                                    if (nbt.hasKey("Owner") && !nbt.getString("Owner").equals("")) {
-                                        if (nbt.getString("Owner").equalsIgnoreCase(playername)) {
-                                            ;
-                                        }
-                                        entity.isDead = true;
-                                        entity.world.setEntityState(entity, (byte) 3); // inform the client that the entity is dead
-                                        count++;
-                                        return; // ignore
-                                    }
-                                }
-                            }
-                        }
+                final String playername = args[2];
+                int count = 0;
+                for (int dimension : DimensionManager.getIDs()) {
+                    final WorldServer world = DimensionManager.getWorld(dimension);
+                    if (world == null) {
+                        continue;
                     }
-                    sender.sendMessage(new TextComponentTranslation(TextFormatting.RED + "Killed " + TextFormatting.AQUA
-                            + count + TextFormatting.LIGHT_PURPLE + " tamed" + TextFormatting.WHITE + " pets with owner "
-                            + TextFormatting.GREEN + playername + TextFormatting.WHITE + "."));
+                    for (Entity entity : new ArrayList<Entity>(world.loadedEntityList)) {
+                        if (entity instanceof EntityPlayer || !isOwnedBy(entity, playername)) {
+                            continue;
+                        }
+                        kill(entity);
+                        count++;
+                    }
                 }
+                sender.sendMessage(new TextComponentTranslation(TextFormatting.RED + "Killed " + TextFormatting.AQUA
+                        + count + TextFormatting.LIGHT_PURPLE + " tamed" + TextFormatting.WHITE + " pets with owner "
+                        + TextFormatting.GREEN + playername + TextFormatting.WHITE + "."));
+                return;
             }
         }
         // START ENTITY FREQUENCY/BIOME SECTION
@@ -729,4 +680,50 @@ public class CommandCMS extends CommandBase {
         }
     }
 
+    /**
+     * An entity's mod and name for the count, from its registry entry: "mocreatures|wyvern".
+     */
+    private static String entityLabel(final Entity entity) {
+        final EntityEntry entry = EntityRegistry.getEntry(entity.getClass());
+        if (entry != null && entry.getRegistryName() != null) {
+            return TextFormatting.LIGHT_PURPLE + entry.getRegistryName().getNamespace() + TextFormatting.WHITE + "|" + TextFormatting.GREEN
+                    + entry.getRegistryName().getPath();
+        }
+        return TextFormatting.GREEN + entity.getClass().getSimpleName();
+    }
+
+    /**
+     * The entity type for a name as countentities shows it, "mocreatures|wyvern", or as a registry name, "mocreatures:wyvern".
+     */
+    private static EntityEntry findEntityEntry(final String name) {
+        final ResourceLocation id = new ResourceLocation(name.replace('|', ':').toLowerCase(Locale.ENGLISH));
+        return ForgeRegistries.ENTITIES.containsKey(id) ? ForgeRegistries.ENTITIES.getValue(id) : null;
+    }
+
+    private static String plainName(final EntityEntry entry) {
+        return entry.getRegistryName().getNamespace() + "|" + entry.getRegistryName().getPath();
+    }
+
+    private static String plainLabel(final Entity entity) {
+        final EntityEntry entry = EntityRegistry.getEntry(entity.getClass());
+        return entry == null || entry.getRegistryName() == null ? null : plainName(entry);
+    }
+
+    private static void kill(final Entity entity) {
+        entity.setDead();
+        entity.world.setEntityState(entity, (byte) 3); // inform the client that the entity is dead
+    }
+
+    /**
+     * Whether a tamed creature belongs to the player named: vanilla pets by their owner, Mo' Creatures pets by the owner name they keep.
+     */
+    private static boolean isOwnedBy(final Entity entity, final String playername) {
+        if (entity instanceof EntityTameable && ((EntityTameable) entity).isTamed()) {
+            final EntityLivingBase owner = ((EntityTameable) entity).getOwner();
+            return owner != null && owner.getName().equalsIgnoreCase(playername);
+        }
+        final NBTTagCompound nbt = new NBTTagCompound();
+        entity.writeToNBT(nbt);
+        return nbt.getString("Owner").equalsIgnoreCase(playername) && !playername.isEmpty();
+    }
 }
